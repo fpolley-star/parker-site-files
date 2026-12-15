@@ -21,7 +21,10 @@
       minuteStep: 5,
       monthsAhead: 18, 
       sheetBelow: 480, 
-      followField: 'single',
+      mode: 'inline',                 // 'inline': the picker sits in your own Div/modal, you show/hide it. 'popover': the picker opens/closes/positions itself
+      followField: 'always',          // popover sits under whatever opened it: 'always' | 'never' (leave position to your Webflow styles)
+      gap: 8,                         // px between the field/opener and the popover
+      opener: '[data-dtp-open]',      // any element, anywhere: data-dtp-open="ret" opens the picker on the return leg (sets journey type to return)
       closeOnAsap: true,
       debug: false,
       weekdays: ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'],
@@ -147,7 +150,7 @@
     const dayStart = (dayW) => toInstant(dayW); // UK midnight always exists
     const dayEnd = (dayW) => toInstant(dayW + DAY);
 
-    const VERSION = '2026-11-25b';
+    const VERSION = '2026-12-15b';
     window.dtpVersion = VERSION;
     function init() {
       const root = document.querySelector('[data-dtp]');
@@ -156,9 +159,12 @@
       const q = (s) => root.querySelector(s);
       const C = CFG.cls;
 
-      const field = { out: q('[data-dtp-field="out"]'), ret: q('[data-dtp-field="ret"]') };
+      // every field for a leg (there can be more than one), first one kept as `field` for old code paths
+      const INLINE = CFG.mode === 'inline';
+      const fields = { out: [...document.querySelectorAll('[data-dtp-field="out"]')], ret: [...document.querySelectorAll('[data-dtp-field="ret"]')] };
+      const field = { out: fields.out[0], ret: fields.ret[0] };
       const tab = { out: q('[data-dtp-tab="out"]'), ret: q('[data-dtp-tab="ret"]') };
-      const pop = q('[data-dtp-pop]'),
+      const pop = q('[data-dtp-pop]') || (INLINE ? root : null),
         monthsWrap = q('[data-dtp-months]');
       const prevBtn = q('[data-dtp-prev]'),
         nextBtn = q('[data-dtp-next]');
@@ -185,14 +191,16 @@
       const weekdayTpl = take(monthTpl, 'data-dtp-weekday-template');
       const dayTpl = take(monthTpl, 'data-dtp-day-template');
 
-      const required = { fieldOut: field.out, fieldRet: field.ret, pop, monthsWrap, prevBtn, nextBtn, nowBtn, clock, hourIn, minIn, monthTpl, weekdayTpl, dayTpl, monthTitle: monthTpl && monthTpl.querySelector('[data-dtp-month-title]'), weekdaysRow: monthTpl && monthTpl.querySelector('[data-dtp-weekdays]'), grid: monthTpl && monthTpl.querySelector('[data-dtp-grid]') };
+      const required = { pop, monthsWrap, prevBtn, nextBtn, nowBtn, clock, hourIn, minIn, monthTpl, weekdayTpl, dayTpl, monthTitle: monthTpl && monthTpl.querySelector('[data-dtp-month-title]'), weekdaysRow: monthTpl && monthTpl.querySelector('[data-dtp-weekdays]'), grid: monthTpl && monthTpl.querySelector('[data-dtp-grid]') };
       const missing = Object.keys(required).filter((k) => !required[k]);
       if (missing.length) {
         console.warn('[dtp] missing elements:', missing.join(', '));
         return;
       }
 
-      pop.hidden = true;
+      if (!INLINE) pop.hidden = true;
+      else pop.hidden = false;           // inline: never hidden by the picker; your modal controls visibility
+      const isOpen = () => INLINE || !pop.hidden;
 
       function mark(el, cls, on) {
         if (!el || !cls) return;
@@ -227,7 +235,7 @@
         el.setAttribute('aria-disabled', String(off));
         if (!el.getAttribute('aria-label')) el.setAttribute('aria-label', el.hasAttribute('data-dtp-prev') ? 'Previous month' : 'Next month');
       }
-      [field.out, field.ret].forEach((f) => {
+      [...fields.out, ...fields.ret].forEach((f) => {
         const v = f.querySelector('[data-dtp-value]');
         if (v) v.dataset.placeholder = v.textContent.trim();
       });
@@ -565,8 +573,8 @@
       }
 
       function render(scroll) {
-        const open = !pop.hidden;
-        field.ret.hidden = !isReturn();
+        const open = isOpen();
+        fields.ret.forEach((f) => { f.hidden = !isReturn(); });
         document.querySelectorAll('[data-dtp-return-only]').forEach((el) => {
           el.hidden = !isReturn();
         }); // label wraps etc.
@@ -575,16 +583,16 @@
           el.classList.toggle(CFG.hideClass, isReturn());
           el.hidden = isReturn();
         });
-        setField(field.out, S.asap ? CFG.text.asap : S.out !== null ? describe(S.out) : '');
-        setField(field.ret, S.ret !== null ? describe(S.ret) : '');
+        fields.out.forEach((f) => setField(f, S.asap ? CFG.text.asap : S.out !== null ? describe(S.out) : ''));
+        fields.ret.forEach((f) => setField(f, S.ret !== null ? describe(S.ret) : ''));
         setPart('out-date', S.asap ? dateLabel(Date.now()) : S.out !== null ? dateLabel(S.out) : '');
         setPart('out-time', S.asap ? CFG.text.timeAsap : S.out !== null ? hm(S.out) : '');
         setPart('ret-date', isReturn() && S.ret !== null ? dateLabel(S.ret) : '');
         setPart('ret-time', isReturn() && S.ret !== null ? hm(S.ret) : '');
-        mark(field.out, C.active, open && S.leg === 'out');
-        mark(field.ret, C.active, open && S.leg === 'ret');
-        field.out.setAttribute('aria-expanded', String(open && S.leg === 'out'));
-        field.ret.setAttribute('aria-expanded', String(open && S.leg === 'ret'));
+        ['out', 'ret'].forEach((leg) => fields[leg].forEach((f) => {
+          mark(f, C.active, open && S.leg === leg);
+          f.setAttribute('aria-expanded', String(open && S.leg === leg));
+        }));
         if (!open) return;
 
         if (tabsWrap) tabsWrap.hidden = !isReturn(); // one way: only one leg, so no tabs
@@ -605,21 +613,44 @@
 
         renderCal();
         renderClock();
-        position();
+        if (!INLINE) position();
       }
 
+      // ---------- where the popover sits ----------
+      // anchor = the field or opener that was clicked. If it has since been hidden (e.g. "Add return"
+      // hides once a return exists), fall back to a visible field for the leg, then to where it was.
+      let anchor = null,
+        anchorBox = null;
+      const isShown = (el) => !!(el && el.isConnected && el.getClientRects().length);
+      function setAnchor(el) {
+        anchor = el || null;
+        if (!anchor) return;
+        const r = anchor.getBoundingClientRect();
+        anchorBox = { left: r.left + window.scrollX, bottom: r.bottom + window.scrollY };
+      }
+      function anchorRect() {
+        const el = isShown(anchor) ? anchor : fields[S.leg].find(isShown) || null;
+        if (el) {
+          setAnchor(el);
+          const r = el.getBoundingClientRect();
+          return { left: r.left, bottom: r.bottom };
+        }
+        return anchorBox ? { left: anchorBox.left - window.scrollX, bottom: anchorBox.bottom - window.scrollY } : null;
+      }
       function position() {
         if (pop.hidden) return;
-        const follow = CFG.followField === 'always' || (CFG.followField === 'single' && monthsShown() === 1);
-        if (window.innerWidth < CFG.sheetBelow || !follow) {
-          pop.style.left = '';
+        if (window.innerWidth < CFG.sheetBelow || CFG.followField === 'never') {
+          pop.style.left = pop.style.top = '';
           return;
         }
-        const f = !field[S.leg].hidden ? field[S.leg] : field.out;
-        const rootLeft = root.getBoundingClientRect().left;
-        const fLeft = f.getBoundingClientRect().left - rootLeft;
-        const maxLeft = window.innerWidth - 12 - rootLeft - pop.offsetWidth;
-        pop.style.left = Math.max(12 - rootLeft, Math.min(fLeft, maxLeft)) + 'px';
+        const a = anchorRect(),
+          host = pop.offsetParent;
+        if (!a || !host) return;
+        const h = host.getBoundingClientRect();
+        const minLeft = 12 - h.left,
+          maxLeft = window.innerWidth - 12 - h.left - pop.offsetWidth;
+        pop.style.left = Math.max(minLeft, Math.min(a.left - h.left, maxLeft)) + 'px';
+        pop.style.top = a.bottom - h.top - host.clientTop + host.scrollTop + CFG.gap + 'px';
       }
 
       let lastSent = '',
@@ -671,7 +702,7 @@
         S.type = next;
         S.err = '';
         if (next === 'one_way') {
-          if (!pop.hidden && S.leg === 'ret') pop.hidden = true;
+          if (!INLINE && !pop.hidden && S.leg === 'ret') pop.hidden = true;
           S.ret = null;
           S.target = 'out';
           S.leg = 'out';
@@ -789,7 +820,7 @@
           changed = true;
         } 
         if (clamp() || changed) publish();
-        pop.hidden = false;
+        if (!INLINE) pop.hidden = false;
         showMonthOf(leg === 'ret' && S.ret !== null ? S.ret : S.out !== null && !S.asap ? S.out : Date.now());
         render(true);
       }
@@ -809,23 +840,45 @@
       function close() {
         if (document.activeElement === hourIn || document.activeElement === minIn) document.activeElement.blur();
         S.err = '';
-        pop.hidden = true;
+        if (!INLINE) pop.hidden = true;     // inline: your modal does the hiding
         render(false);
+        document.dispatchEvent(new CustomEvent('dtp:done', { detail: { leg: S.leg } }));
       }
 
       const fromClear = (e) => !!(e && e.target && e.target.closest && e.target.closest(CFG.clearButton));
-      clickable(field.out, (e) => {
+      ['out', 'ret'].forEach((leg) => fields[leg].forEach((f) => clickable(f, (e) => {
         if (fromClear(e)) return;
-        if (pop.hidden) openFor('out');
-        else if (S.leg === 'out') close();
-        else focusLeg('out');
+        const same = anchor === f;
+        setAnchor(f);
+        if (INLINE || pop.hidden) openFor(leg);
+        else if (S.leg === leg && same) close();
+        else focusLeg(leg);
+      })));
+
+      // openers anywhere on the page, e.g. the "Add return" card on screen 2: data-dtp-open="ret" / "out"
+      function writeJourneyType(t) {
+        window.Wized = window.Wized || [];
+        window.Wized.push((Wized) => {
+          writing = true;
+          try { Wized.data.v[CFG.vars.journeyType] = t; } finally { writing = false; }
+        });
+      }
+      const openerFrom = (e) => (e.target && e.target.closest ? e.target.closest(CFG.opener) : null);
+      document.addEventListener('click', (e) => {
+        const o = openerFrom(e);
+        if (!o) return;
+        e.preventDefault();
+        const leg = o.getAttribute('data-dtp-open') === 'ret' ? 'ret' : 'out';
+        setAnchor(o);
+        if (leg === 'ret' && !isReturn()) {
+          setType('return');
+          writeJourneyType('return');
+        }
+        if (!INLINE && !pop.hidden && S.leg === leg) return close();
+        openFor(leg);
+        if (!INLINE) requestAnimationFrame(position);   // again once the page has re-laid out
       });
-      clickable(field.ret, (e) => {
-        if (fromClear(e)) return;
-        if (pop.hidden) openFor('ret');
-        else if (S.leg === 'ret') close();
-        else focusLeg('ret');
-      });
+      window.dtpOpen = (leg, el) => { setAnchor(el || null); if (leg === 'ret' && !isReturn()) { setType('return'); writeJourneyType('return'); } openFor(leg === 'ret' ? 'ret' : 'out'); };
       clickable(tab.out, () => focusLeg('out'));
       clickable(tab.ret, () => focusLeg('ret'));
       function navFrom(e) {
@@ -929,6 +982,7 @@
       });
       clickable(doneBtn, close);
 
+      const inside = (t) => !!(t && t.closest && (pop.contains(t) || t.closest('[data-dtp-field]') || t.closest(CFG.opener)));
       let eating = false,
         eatTimer = 0;
       const eat = (e) => {
@@ -946,7 +1000,7 @@
       window.addEventListener(
         'pointerdown',
         (e) => {
-          if (pop.hidden || root.contains(e.target)) return;
+          if (INLINE || pop.hidden || inside(e.target)) return;
           eat(e);
           startEating();
           close();
@@ -968,18 +1022,18 @@
         );
       });
       window.addEventListener('focusin', (e) => {
-        if (!pop.hidden && !root.contains(e.target)) close();
+        if (!INLINE && !pop.hidden && !inside(e.target)) close();
       });
       document.addEventListener('keydown', (e) => {
-        if (e.key === 'Escape' && !pop.hidden) close();
+        if (!INLINE && e.key === 'Escape' && !pop.hidden) close();
       });
 
       let shown = monthsShown();
       window.addEventListener('resize', () => {
         if (monthsShown() !== shown) {
           shown = monthsShown();
-          if (!pop.hidden) render(false);
-        } else position();
+          if (isOpen()) render(false);
+        } else if (!INLINE) position();
       });
 
       function refresh() {
@@ -987,7 +1041,7 @@
         render(false);
       }
       setInterval(() => {
-        if (!pop.hidden || S.out !== null) refresh();
+        if (isOpen() || S.out !== null) refresh();
       }, 30000);
       document.addEventListener('visibilitychange', () => {
         if (!document.hidden) refresh();
