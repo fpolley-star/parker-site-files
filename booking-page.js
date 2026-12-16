@@ -150,7 +150,7 @@
     const dayStart = (dayW) => toInstant(dayW); // UK midnight always exists
     const dayEnd = (dayW) => toInstant(dayW + DAY);
 
-    const VERSION = '2026-12-15b';
+    const VERSION = '2026-12-16a';
     window.dtpVersion = VERSION;
     function init() {
       const root = document.querySelector('[data-dtp]');
@@ -754,7 +754,9 @@
           const asap = v[V.asap] === true || v[V.asap] === 'true';
           const out = asap ? null : parseTime(v[V.pickupAtUtc], v[V.pickupAt]);
           const ret = parseTime(v[V.returnAtUtc], v[V.returnAt]);
-          return asap === S.asap && out === (S.asap ? null : S.out) && (ret === S.ret || (!isReturn() && S.ret === null));
+          const wantRet = v[V.journeyType] === 'return'; // judge by the variable, not the picker's current type
+          if (wantRet !== isReturn()) return false;
+          return asap === S.asap && out === (S.asap ? null : S.out) && (wantRet ? ret === S.ret : S.ret === null);
         };
         const sync = () => {
           if (datesKey(v) !== lastWritten && !sameAsState() && (v[V.pickupAtUtc] || v[V.pickupAt] || v[V.returnAtUtc] || v[V.returnAt] || v[V.asap] === true)) load(v);
