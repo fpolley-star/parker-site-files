@@ -19,7 +19,7 @@
       defaultReturnMins: 120,
       defaultTime: '09:00',
       minuteStep: 5,
-      monthsAhead: 18, 
+      monthsAhead: 24, 
       sheetBelow: 480, 
       mode: 'inline',                 // 'inline': the picker sits in your own Div/modal, you show/hide it. 'popover': the picker opens/closes/positions itself
       followField: 'always',          // popover sits under whatever opened it: 'always' | 'never' (leave position to your Webflow styles)
@@ -150,7 +150,7 @@
     const dayStart = (dayW) => toInstant(dayW); // UK midnight always exists
     const dayEnd = (dayW) => toInstant(dayW + DAY);
 
-    const VERSION = '2026-12-16a';
+    const VERSION = '2026-12-17a';
     window.dtpVersion = VERSION;
     function init() {
       const root = document.querySelector('[data-dtp]');
