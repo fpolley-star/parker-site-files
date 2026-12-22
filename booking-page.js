@@ -150,7 +150,7 @@
     const dayStart = (dayW) => toInstant(dayW); // UK midnight always exists
     const dayEnd = (dayW) => toInstant(dayW + DAY);
 
-    const VERSION = '2026-12-22a';
+    const VERSION = '2026-12-22b';
     window.dtpVersion = VERSION;
     function init() {
       const root = document.querySelector('[data-dtp]');
@@ -1243,9 +1243,9 @@
 
   window.Wized = window.Wized || [];
 
-  function initStopsSortable() {
-    const listElement = document.getElementById('address_list');
-    if (!listElement) return;
+  // drag to reorder stops: id="address_list" or data-sortable="list" on the element that directly holds the rows
+  function startStopsSortable(listElement) {
+    if (!window.Sortable || Sortable.get(listElement)) return; // no library, or already started
 
     new Sortable(listElement, {
       animation: 150,
@@ -1280,6 +1280,21 @@
         });
       },
     });
+  }
+
+  function initStopsSortable() {
+    const findLists = () => document.querySelectorAll('#address_list, [data-sortable="list"]').forEach(startStopsSortable);
+    findLists();
+    // Wized can add or rebuild the list after load, so keep looking
+    let queued = false;
+    new MutationObserver(() => {
+      if (queued) return;
+      queued = true;
+      setTimeout(() => {
+        queued = false;
+        findLists();
+      }, 100);
+    }).observe(document.body, { childList: true, subtree: true });
   }
 
   if (document.readyState === 'loading') {
