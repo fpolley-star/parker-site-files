@@ -150,7 +150,7 @@
     const dayStart = (dayW) => toInstant(dayW); // UK midnight always exists
     const dayEnd = (dayW) => toInstant(dayW + DAY);
 
-    const VERSION = '2026-12-17a';
+    const VERSION = '2026-12-22a';
     window.dtpVersion = VERSION;
     function init() {
       const root = document.querySelector('[data-dtp]');
@@ -242,7 +242,7 @@
       const S = { type: 'one_way', asap: CFG.startAsap, out: null, ret: null, target: 'out', leg: 'out', view: som(toWall(Date.now())), err: '' };
       const isReturn = () => S.type === 'return';
       const hasOut = () => S.asap || S.out !== null;
-      const outEff = () => (S.asap ? Date.now() : S.out);
+      const outEff = () => (S.asap || S.out === null ? Date.now() : S.out); // no pickup yet: measure from now
       const monthsShown = () => 1; 
 
       const earliest = (leg) => (leg === 'out' ? ceilStep(Date.now() + CFG.leadMins * MIN) : ceilStep(outEff() + CFG.minGapMins * MIN));
@@ -268,7 +268,7 @@
       }
       function pickDate(dayW) {
         S.err = '';
-        if (S.leg === 'ret' && isReturn() && hasOut()) {
+        if (S.leg === 'ret' && isReturn()) {
           if (dayW < dayOf(outEff())) return; // can't return before the pickup day
           const ref = S.ret !== null ? S.ret : defaultReturn();
           const t = P(toWall(ref));
@@ -276,6 +276,7 @@
           if (i < earliest('ret')) i = firstValidFrom(dayW === dayOf(outEff()) ? outEff() + CFG.defaultReturnMins * MIN : i, 'ret');
           S.ret = i;
         } else {
+          const oldDay = hasOut() ? dayOf(outEff()) : null; // pickup day before this click
           S.asap = false;
           const [dh, dm] = CFG.defaultTime.split(':').map(Number);
           const t = S.out !== null ? P(toWall(S.out)) : { h: dh, mi: dm };
@@ -283,7 +284,11 @@
           if (i < earliest('out')) i = firstValidFrom(i, 'out');
           S.out = i;
           S.leg = 'out';
-          if (isReturn() && S.ret !== null && dayOf(S.ret) < dayOf(S.out)) S.ret = null; // return now before pickup: clear it
+          if (isReturn() && S.ret !== null && dayOf(S.ret) < dayOf(S.out)) {
+            // pickup moved past the return: move the return too, same number of days later at the same time
+            const rt = P(toWall(S.ret));
+            S.ret = oldDay === null ? null : at(dayOf(S.out) + Math.max(0, dayOf(S.ret) - oldDay), rt.h, rt.mi);
+          }
         }
         S.target = S.leg;
         clamp();
@@ -293,7 +298,7 @@
       }
 
       function listDay(leg) {
-        if (leg === 'out' && S.asap) return dayOf(Date.now());
+        if (leg === 'out' && (S.asap || S.out === null)) return dayOf(Date.now());
         return S[leg] !== null ? dayOf(S[leg]) : null;
       }
 
@@ -383,7 +388,9 @@
         return { i: earliest(leg), idle: true };
       }
 
+      let errSeen = true;
       function fail(msg) {
+        errSeen = false;
         S.err = msg;
         render(false);
       }
@@ -454,7 +461,7 @@
 
       // focusing the time while ASAP is on switches to a scheduled time (the earliest slot)
       function onFocusTime(e) {
-        if (S.leg === 'out' && S.asap) {
+        if (S.leg === 'out' && (S.asap || S.out === null)) {
           S.asap = false;
           S.out = earliest('out');
           S.err = '';
@@ -543,10 +550,12 @@
 
       // ---------- whole render ----------
       const describe = (i) => `${dayLabel(i)}, ${hm(i)}`;
+      // text shown when nothing is chosen. If the Webflow placeholder itself says ASAP, don't use it: empty is not ASAP
+      const blankText = (t) => ([CFG.text.asap, CFG.text.timeAsap].some((x) => x.toLowerCase() === String(t).toLowerCase()) ? CFG.text.noTime : t);
       function setField(f, text) {
         const v = f.querySelector('[data-dtp-value]');
         if (!v) return;
-        v.textContent = text || v.dataset.placeholder;
+        v.textContent = text || blankText(v.dataset.placeholder);
         mark(v, C.empty, !text);
       }
       function statusText() {
@@ -567,7 +576,7 @@
       function setPart(key, text) {
         document.querySelectorAll(`[data-dtp-text="${key}"]`).forEach((el) => {
           if (el.dataset.placeholder === undefined) el.dataset.placeholder = el.textContent.trim();
-          el.textContent = text || el.dataset.placeholder;
+          el.textContent = text || blankText(el.dataset.placeholder);
           mark(el, C.empty, !text);
         });
       }
@@ -660,7 +669,7 @@
         const V = CFG.vars;
         return JSON.stringify([v[V.asap] ?? null, v[V.pickupAtUtc] ?? null, v[V.pickupAt] ?? null, v[V.returnAtUtc] ?? null, v[V.returnAt] ?? null]);
       };
-      function publish() {
+      function publish(force) {
         const out = !S.asap && S.out !== null ? S.out : null;
         const ret = isReturn() && S.ret !== null ? S.ret : null;
         const payload = {
@@ -671,7 +680,7 @@
           return_at_utc: ret !== null ? new Date(ret).toISOString() : null,
         };
         const key = JSON.stringify(payload);
-        if (key === lastSent) return;
+        if (key === lastSent && force !== true) return;
         lastSent = key;
         window.Wized = window.Wized || [];
         const V = CFG.vars,
@@ -727,16 +736,17 @@
         const asap = v[V.asap] === true || v[V.asap] === 'true';
         const out = asap ? null : parseTime(v[V.pickupAtUtc], v[V.pickupAt]);
         const ret = parseTime(v[V.returnAtUtc], v[V.returnAt]);
-        S.out = out;
-        S.asap = asap || (out === null && CFG.startAsap);
-        S.ret = isReturn() ? ret : null;
+        // missing or already passed: leave it empty so the customer has to choose. Never turn it into ASAP or "now"
+        S.asap = asap;
+        S.out = out !== null && out >= earliest('out') ? out : null;
+        S.ret = isReturn() && ret !== null && ret >= earliest('ret') ? ret : null;
         S.leg = 'out';
         S.err = '';
         S.target = 'out';
         clamp();
         showMonthOf(S.out !== null ? S.out : Date.now());
         render(false);
-        publish();
+        publish(true); // always write back, so Wized can't keep a time the picker rejected
       }
       window.dtpLoad = load;
       window.dtpSetJourneyType = setType;
@@ -758,8 +768,18 @@
           if (wantRet !== isReturn()) return false;
           return asap === S.asap && out === (S.asap ? null : S.out) && (wantRet ? ret === S.ret : S.ret === null);
         };
+        let first = true;
         const sync = () => {
-          if (datesKey(v) !== lastWritten && !sameAsState() && (v[V.pickupAtUtc] || v[V.pickupAt] || v[V.returnAtUtc] || v[V.returnAt] || v[V.asap] === true)) load(v);
+          const start = first;
+          first = false;
+          const changed = datesKey(v) !== lastWritten;
+          const has = v[V.pickupAtUtc] || v[V.pickupAt] || v[V.returnAtUtc] || v[V.returnAt] || v[V.asap] === true || v[V.asap] === 'true';
+          if (changed && has && !sameAsState()) load(v);
+          else if (changed && !has && !start) {
+            // times were cleared from outside. asap null/undefined = back to the starting state, asap false = empty
+            const fresh = CFG.startAsap && (v[V.asap] === null || v[V.asap] === undefined);
+            load({ [V.journeyType]: v[V.journeyType], [V.asap]: fresh });
+          }
           else {
             setType(v[V.journeyType]);
             publish();
@@ -810,10 +830,6 @@
 
       function openFor(leg) {
         let changed = false;
-        if (!hasOut()) {
-          S.asap = true;
-          changed = true;
-        }
         S.target = leg;
         S.leg = leg;
         S.err = '';
@@ -827,7 +843,7 @@
         render(true);
       }
       function focusLeg(leg) {
-        if (leg === 'ret' && (!isReturn() || !hasOut())) return;
+        if (leg === 'ret' && !isReturn()) return;
         S.leg = leg;
         S.target = leg;
         S.err = '';
@@ -898,7 +914,7 @@
         const v = (btn.getAttribute('data-dtp-step') || '').replace(/[^hm+-]/gi, '').toLowerCase(),
           part = v[0] === 'm' ? 'm' : 'h',
           dir = v.slice(-1) === '-' ? -1 : 1;
-        if (S.leg === 'out' && S.asap) {
+        if (S.leg === 'out' && (S.asap || S.out === null)) {
           S.asap = false;
           S.out = earliest('out');
           S.err = '';
@@ -982,7 +998,33 @@
         publish();
         if (S.asap && !isReturn() && CFG.closeOnAsap) close();
       });
-      clickable(doneBtn, close);
+      // Done is refused while the pickup is empty, and once after an invalid typed time so the message can be read
+      function doneBlocked() {
+        if (document.activeElement === hourIn || document.activeElement === minIn) document.activeElement.blur();
+        if (S.leg === 'out' && !hasOut()) {
+          fail(CFG.text.pickDateOut);
+          return true;
+        }
+        if (S.err && !errSeen) {
+          errSeen = true;
+          return true;
+        }
+        return false;
+      }
+      window.addEventListener(
+        'click',
+        (e) => {
+          // capture on window: also stops a Wized click event on Done from closing the modal
+          if (!doneBtn || !e.target || !doneBtn.contains(e.target) || !doneBlocked()) return;
+          e.preventDefault();
+          e.stopImmediatePropagation();
+        },
+        true,
+      );
+      clickable(doneBtn, (e) => {
+        if (e.type === 'keydown' && doneBlocked()) return;
+        close();
+      });
 
       const inside = (t) => !!(t && t.closest && (pop.contains(t) || t.closest('[data-dtp-field]') || t.closest(CFG.opener)));
       let eating = false,
